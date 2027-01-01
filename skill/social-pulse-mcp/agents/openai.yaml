@@ -1,0 +1,4 @@
+interface:
+  display_name: "Social Pulse"
+  short_description: "Find and verify Reels, X posts and Reddit threads"
+  default_prompt: "Use $social-pulse-mcp to find public Reels about founder burnout and verify the spoken and on-screen evidence."

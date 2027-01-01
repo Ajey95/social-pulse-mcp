@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "social-pulse-mcp": {
+      "command": "/absolute/path/to/social-pulse-mcp/.venv/bin/python",
+      "args": ["/absolute/path/to/social-pulse-mcp/server.py"]
+    }
+  }
+}

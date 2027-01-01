@@ -1,0 +1,27 @@
+[project]
+name = "social-pulse-mcp"
+version = "0.1.0"
+description = "Local stdio research tools for public Instagram Reels, X posts and Reddit discussions"
+requires-python = ">=3.11,<3.15"
+license = "MIT"
+license-files = ["LICENSE"]
+dependencies = [
+  "apify-client>=3.6.1,<4",
+  "av>=16,<17",
+  "faster-whisper>=1.2,<2",
+  "httpx>=0.28,<1",
+  "impit>=0.15,<1",
+  "mcp>=1.24,<2",
+  "numpy>=2,<3",
+  "opencv-python>=4.10,<5",
+  "playwright>=1.59,<1.60",
+  "python-dotenv>=1.1,<2",
+  "rapidocr-onnxruntime>=1.4.4,<2",
+  "yt-dlp>=2026.1.1",
+]
+
+[dependency-groups]
+dev = ["pytest>=8,<10", "ruff>=0.12,<1"]
+
+[tool.ruff]
+line-length = 100
