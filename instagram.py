@@ -6,7 +6,7 @@ from common import Problem, actor, checked, iso_timestamp, query_text, token, ur
 from instagram_public import read_pages
 from ranking import FIELDS, rank
 from transcriber import MediaUnavailable, local_metadata, media_url
-from video_extractor import extract
+from video_extractor import extract, review_frames
 
 REELS = "apify/instagram-reel-scraper"
 TAGS = "apify/instagram-hashtag-scraper"
@@ -42,6 +42,7 @@ def metadata(row, url, source):
         "caption": row.get("caption") or row.get("description"),
         "creator": handle,
         "timestamp": iso_timestamp(row.get("timestamp")),
+        "duration_seconds": count("duration", "videoDuration"),
         "views": count("videoViewCount", "view_count"),
         "plays": count("videoPlayCount"),
         "likes": count("likesCount", "like_count"),
@@ -52,10 +53,12 @@ def metadata(row, url, source):
     }
 
 
-def complete(row, url, source, wanted, deadline):
+def complete(row, url, source, wanted, deadline, *, visual_only=False):
     result = metadata(row, url, source)
     result["on_screen_text"] = None
-    need_speech = not result["transcript"]
+    need_speech = not visual_only and not result["transcript"]
+    if visual_only:
+        result["transcript_status"] = "skipped"
     if wanted:
         try:
             if source == "yt-dlp":
@@ -87,7 +90,7 @@ def complete(row, url, source, wanted, deadline):
                         result.pop("transcript_error", None)
                     result.update(data)
         except Problem as exc:
-            if not result.get("transcript"):
+            if not visual_only and not result.get("transcript"):
                 result["transcript_error"] = str(exc)
             if result["on_screen_text"] is None:
                 result["ocr_error"] = str(exc)
@@ -96,11 +99,36 @@ def complete(row, url, source, wanted, deadline):
     return result
 
 
-def inspect(url):
+def resolve(url, visual_only):
+    row = local_metadata(url)
+    if not visual_only:
+        return row
+    video = next(
+        (
+            f["url"]
+            for f in reversed(row.get("formats", []))
+            if f.get("acodec") == "none"
+            and f.get("vcodec") not in (None, "none")
+            and media_url(f.get("url"))
+        ),
+        None,
+    )
+    if not video:
+        raise Problem("No separate video-only stream available for visual review.")
+    return {**row, "videoUrl": video, "_audio": None}
+
+
+def frames(url, seconds):
+    canonical = reel_url(query_text(url))
+    row = resolve(canonical, True)
+    return {"url": canonical, **review_frames(row["videoUrl"], seconds)}
+
+
+def inspect(url, provider="auto", visual_only=False):
     canonical = reel_url(query_text(url))
     mode = checked(os.getenv("REEL_MODE", "auto"), "auto|local", "Set REEL_MODE to auto or local.")
     warnings = []
-    if mode == "auto" and token():
+    if not visual_only and provider == "auto" and mode == "auto" and token():
         try:
             rows = actor(
                 REELS, {"username": [canonical], "resultsLimit": 1, "includeTranscript": False}, 1
@@ -113,11 +141,15 @@ def inspect(url):
         except Problem as exc:
             warnings.append(str(exc))
     try:
-        row = local_metadata(canonical)
+        row = resolve(canonical, visual_only)
     except Problem as exc:
         raise Problem(" ".join([*warnings, str(exc)])) from None
     return {
-        "items": [complete(row, canonical, "yt-dlp", True, time.monotonic() + 200)],
+        "items": [
+            complete(
+                row, canonical, "yt-dlp", True, time.monotonic() + 200, visual_only=visual_only
+            )
+        ],
         "warnings": warnings,
     }
 
@@ -159,8 +191,33 @@ def discovery_provider(provider):
     return provider
 
 
-def public_results(intent, requests, limit, top_k, extract_media=True):
-    rows, warnings = read_pages(requests)
+def shortlist(candidates, origins, terms, web, limit):
+    # Reserve a share for external leads without letting unverified links crowd out topics.
+    selected = dict.fromkeys(web[: (limit + 1) // 2])
+    for term in terms if web else []:
+        if len(selected) >= limit:
+            break
+        if any(term in origins[url] for url in selected):
+            continue
+        for item in candidates:
+            if term in origins[item["url"]]:
+                selected[item["url"]] = None
+                break
+    for item in candidates:
+        if len(selected) >= limit:
+            break
+        selected[item["url"]] = None
+    return list(selected)
+
+
+def public_results(intent, requests, limit, top_k, media_mode="full", *, web=()):
+    visual_only = media_mode == "visual"
+    try:
+        rows, warnings = read_pages(requests)
+    except Problem as exc:
+        if not web:
+            raise
+        rows, warnings = [], [str(exc)]
     unique = {}
     origins = {}
     for term, source, row in rows:
@@ -173,6 +230,10 @@ def public_results(intent, requests, limit, top_k, extract_media=True):
         if term not in terms:
             terms.append(term)
 
+    public_count = len(unique)
+    for url in web:
+        unique.setdefault(url, ({"url": url}, "web"))
+        origins.setdefault(url, [])
     queries = [term for term, _ in requests]
 
     def rank_key(item):
@@ -194,26 +255,34 @@ def public_results(intent, requests, limit, top_k, extract_media=True):
         candidates.sort(key=rank_key, reverse=True)
     deadline = time.monotonic() + 700
     items = []
-    for candidate in candidates[:limit]:
-        url = candidate["url"]
+    selected = shortlist(candidates, origins, queries, web, limit)
+    for url in selected:
         row, source = unique[url]
         detail = {}
         error = None
-        if extract_media:
+        if media_mode != "listing":
             try:
                 if time.monotonic() >= deadline:
                     raise Problem("Reached the discovery extraction time limit.")
-                detail = local_metadata(url)
+                detail = resolve(url, visual_only)
             except Problem as exc:
                 error = str(exc)
         combined = {**row, **{key: val for key, val in detail.items() if val is not None}}
-        item = complete(combined, url, "yt-dlp" if detail else source, bool(detail), deadline)
+        item = complete(
+            combined,
+            url,
+            "yt-dlp" if detail else source,
+            bool(detail) and media_mode != "metadata",
+            deadline,
+            visual_only=visual_only,
+        )
         item.update(
             relevance_score=0,
             found_by=origins[url],
             discovery_source=source,
-            discovery_page=row["public_page"],
-            public_views_display=row["public_views_display"],
+            discovery_page=row.get("public_page"),
+            public_views_display=row.get("public_views_display"),
+            found_on_web=url in web,
         )
         if error:
             item["media_error"] = error
@@ -226,23 +295,39 @@ def public_results(intent, requests, limit, top_k, extract_media=True):
         warnings.append(
             "No lexical evidence found. Verify the match before quoting or summarizing."
         )
+    if any(url not in selected for url in web):
+        warnings.append("Some web leads exceeded the shortlist budget.")
     return {
         "provider": "public",
+        "media_mode": media_mode,
+        "public_count": public_count,
+        "web_count": len(web),
+        "overlap_count": public_count + len(web) - len(unique),
         "items": items[:top_k],
         "listed_count": len(unique),
         "candidate_count": len(items),
         "incomplete_count": sum(
-            bool(item.get("media_error") or item.get("ocr_error") or item.get("transcript_error"))
+            bool(
+                item.get("media_error")
+                or item.get("ocr_error")
+                or item.get("transcript_error")
+                or item.get("transcript_status") == "partial"
+            )
             for item in items
         ),
         "warnings": list(dict.fromkeys(warnings)),
     }
 
 
-def search(query, search_type, limit, transcribe, provider="auto"):
+def search(query, search_type, limit, transcribe, provider="auto", metadata_only=False):
+    if metadata_only:
+        if provider == "apify":
+            raise Problem("Metadata-only lookup requires public discovery.")
+        provider = "public"
     if discovery_provider(provider) == "public":
         query = query_text(query)
-        return public_results(query, [(query, search_type)], limit, limit, transcribe)
+        mode = "metadata" if metadata_only else "full" if transcribe else "listing"
+        return public_results(query, [(query, search_type)], limit, limit, mode)
     rows = dict(candidates(query, search_type, limit))
     deadline = time.monotonic() + 600
     results = [complete(row, url, name, transcribe, deadline) for url, (row, name) in rows.items()]
@@ -253,11 +338,16 @@ def search(query, search_type, limit, transcribe, provider="auto"):
     }
 
 
-def discover(intent, queries, limit, top_k, provider="auto"):
+def discover(intent, queries, limit, top_k, provider="auto", web_urls=None, media_mode="full"):
     intent = query_text(intent)
     queries = list(dict.fromkeys(query_text(q) for q in queries))
     if len(queries) < 3:
         raise Problem("Use at least three distinct search queries.")
+    if web_urls is not None or media_mode != "full":
+        if provider == "apify":
+            raise Problem("Web leads and media modes require public discovery.")
+        provider = "public"
+    web = list(dict.fromkeys(reel_url(query_text(link)) for link in web_urls or []))
     if discovery_provider(provider) == "public":
         requests = [
             (
@@ -270,7 +360,14 @@ def discover(intent, queries, limit, top_k, provider="auto"):
             )
             for term in queries
         ]
-        return public_results(intent, requests, limit, top_k)
+        return public_results(
+            intent,
+            requests,
+            limit,
+            top_k,
+            media_mode,
+            web=web,
+        )
     deadline = time.monotonic() + 900
     rows = {}
     origins = {}
@@ -327,7 +424,12 @@ def discover(intent, queries, limit, top_k, provider="auto"):
         "items": results[:top_k],
         "candidate_count": len(results),
         "incomplete_count": sum(
-            bool(x.get("ocr_error") or x.get("transcript_error")) for x in results
+            bool(
+                item.get("ocr_error")
+                or item.get("transcript_error")
+                or item.get("transcript_status") == "partial"
+            )
+            for item in results
         ),
         "warnings": list(dict.fromkeys(warnings)),
     }

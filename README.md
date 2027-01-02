@@ -9,7 +9,7 @@ The repository includes the complete stdio MCP server, the [Codex skill](skill/s
 - **Public Instagram.** Search topic pages such as [Claude Animation](https://www.instagram.com/popular/claude-animation/) and public creator Reels tabs in a fresh Chromium context. This path uses no Instagram account, saved login cookies, or Apify token.
 - **Direct Reels.** Resolve public Reel URLs, then extract speech with Whisper and on-screen text with RapidOCR. Results can include timestamps, captions, engagement, and the original link.
 - **Apify.** Optional for Instagram, required for X search, and available as a fallback for Reddit. Reddit tries public JSON first. Set `REDDIT_APIFY_FALLBACK=false` to disable that fallback.
-- **Provider selection.** Set `provider="public"` on either Instagram search tool to use public pages. In `auto` mode a configured Apify token enables the Apify path. With an empty token or `REEL_MODE=local`, Instagram uses public discovery and local extraction.
+- **Provider selection.** Set `provider="public"` on Instagram discovery, search, direct inspection and Reddit to exclude Apify even with a token configured. Frame review always runs locally. In `auto` mode a configured Apify token enables the Instagram Apify path. With an empty token or `REEL_MODE=local`, Instagram uses public discovery and local extraction.
 
 ## Install
 
@@ -39,7 +39,7 @@ uv run --locked ruff check .
 uv run --locked python smoke.py
 ```
 
-The offline smoke test starts the server over stdio, lists all five tools, and checks input and provider errors. For a live check where you have permission to collect and analyze the content, run `uv run --locked python smoke.py --reel "<HTTPS_REEL_URL>"` with a Reel containing speech and on-screen text. The `--public` option checks topic discovery and extraction. Both live options disable Apify. Availability can change.
+The offline smoke test starts the server over stdio, lists all six tools, and checks input and provider errors. For a live check where you have permission to collect and analyze the content, run `uv run --locked python smoke.py --reel "<HTTPS_REEL_URL>"` with a Reel containing speech and on-screen text. The `--public` option checks topic discovery and extraction. Both live options disable Apify. Availability can change.
 
 ## Other MCP clients
 
@@ -67,18 +67,45 @@ tool_timeout_sec = 1200
 | --- | --- |
 | discover_instagram_reels | `{"intent_description":"realistic Claude Code 3D animation tutorials with PBR and water","search_queries":["claude animation","claude blender","blender water"],"candidate_limit":3,"top_k":3,"provider":"public"}` |
 | inspect_instagram_reel | `{"url":"https://www.instagram.com/reel/DX7lzTOJ1p6/"}` |
+| review_instagram_frames | `{"url":"https://www.instagram.com/reel/Dghw8jDp18B/","seconds":[9,11,13,15,17]}` |
 | search_instagram_reels | `{"query":"AI agents","search_type":"keyword","limit":3,"transcribe":true}` |
 | search_x_posts | `{"queries":["founder burnout","seed round exhaustion"],"sort":"Top","limit":10}` |
 | search_reddit | `{"queries":["fundraising burnout","after raising seed"],"subreddit":"startups","limit":5}` |
 
 The single-query Instagram tool supports hashtag, keyword, username and profile modes. Set `transcribe=false` there to skip media processing. X and Reddit accept an individual status or thread URL as the sole query, and the legacy `query` argument. For subreddit listings use `{"subreddit":"startups","sort":"top"}`. X supports Top and Latest. Reddit supports relevance, top, hot, new and comments.
 
+## Combined search without Apify
+
+The Codex skill starts with the host agent's web search, subject to its permissions. It collects Instagram permalinks and keeps supporting sources separately. The MCP itself has no search engine dependency. Clients without web search can omit `web_urls` and still use public Instagram discovery.
+
+This example passes a public lead that shows a blocky jet scene gaining PBR materials, an ocean wave shader and atmospheric lighting in successive stages.
+
+```json
+{
+  "intent_description": "Find 3 Reels like the Banaras one that build the same scene layer by layer with PBR, water and lighting",
+  "search_queries": ["claude animation", "claude blender", "claude motion graphics", "claude six cinematic prompts", "three.js pbr wave shader"],
+  "web_urls": ["https://www.instagram.com/reel/DhbkxNLgEUj/"],
+  "provider": "public",
+  "candidate_limit": 7,
+  "top_k": 7,
+  "media_mode": "visual"
+}
+```
+
+1. Supply up to ten Instagram HTTPS permalinks, strongest first. The server validates all links, canonicalizes post and Reel variants, and deduplicates before extraction. For mixed searches, up to half the candidate slots (rounded up) are initially reserved for web links. The remaining slots cover distinct topics first and then listing rank. Check `public_count`, `web_count`, `overlap_count`, `found_on_web` and `found_by`. A supplied URL carries no evidence score of its own. Set `top_k` equal to `candidate_limit` to review the whole shortlist.
+2. Default `full` mode extracts speech and OCR. `visual` requests a separate video-only stream and skips speech. `listing` skips all media and web-only leads may have just a URL. `metadata` resolves captions and other available metadata without downloading video. For a creator profile, use `search_instagram_reels` with `metadata_only=true` to do the same even when cards have no captions. This overrides `transcribe`. Web leads or non-default modes select public discovery and reject explicit Apify. Inspect a selected link with `provider="public"` and optional `visual_only=true`.
+3. For visual claims call `review_instagram_frames` with one to six offsets in seconds from 0 to under 900. It resolves a fresh video-only stream and returns timestamped JPEGs in memory, up to 1280 pixels on the long edge. Each image is the first frame at or after the requested time. Repeated frames share a time record. Check `missing_seconds` for unavailable offsets. Clients need MCP image support. If a silent stream is unavailable, report the gap.
+4. Compare against the creator's own public notes. Use `search_reddit` with `provider="public"` and `include_media=false` for text-only public JSON. If blocked, the agent can check the thread through permitted web access. Keep those citations separate from the frame evidence.
+
+The [Codex skill](skill/social-pulse-mcp/SKILL.md#decide-which-results-qualify) uses lexical ranking to prioritize candidates and then checks each required feature against the evidence. For this example, a Reel counts only when it shows the same scene developing through multiple visible stages and provides explicit evidence of PBR, water and lighting.
+
 ## What the results mean
 
-* Public discovery checks the initially visible cards on each matching page. It deduplicates by permalink, uses listing captions and views to pick candidates, and ranks them again after local speech transcription and OCR. `listed_count` is the number of unique discovered cards. `candidate_count` is the number selected for analysis. Some phrases have no Instagram topic page, and an individual Reel can be unavailable even if its card appears.
+* Public discovery checks the initially visible cards on each matching page. It deduplicates by permalink, uses listing captions and views to pick candidates, and ranks them again after extraction. `listed_count` counts unique cards and web leads together. `candidate_count` is the number selected for analysis. Some phrases have no Instagram topic page, and an individual Reel can be unavailable even if its card appears.
 * Each public result includes its listing source and URL. The displayed view label, such as `638K`, is kept in `public_views_display`. The numeric value decoded from an abbreviated label is approximate. A blocked video retains its listing metadata and reports `media_error`.
 * Apify discovery distributes candidate slots across terms and may check an additional creator selected by caption relevance.
 * Each Reel includes creator, permanent URL, temporary video URL when provided, timestamp, caption, available engagement, spoken_transcript, on_screen_text, searchable_text and timestamped ocr_lines. The transcript alias supports older clients. Missing metrics stay null when the source omits them. Signed URLs expire and may point to a silent video track.
+* Local Whisper output has a transcript status. Available text passes the language and segment checks. Partial text omits flagged segments. Unreliable or missing speech yields no transcript, while OCR and captions remain available. The detected language probability reflects the language choice, not word accuracy. Set an optional WHISPER_LANGUAGE in .env when the spoken language is known, then restart the server. Clear it to resume detection. Music, noise and mixed-language speech can still cause mistranscriptions.
 * Ranking uses normalized intent token coverage (50 points), best query coverage (20), contiguous phrase length (20) and a quoted phrase bonus (10). Views break ties. Scores are lexical signals. Check the original text and surrounding context before quoting or claiming an exact match. A phrase visible only in the video can be found only if the search provider first returns that candidate.
 * X groups available replies by conversation ID. Reddit returns up to five top-level comments in top order per post. X and Reddit also process the first direct native MP4 per post when available. External embeds, playlists and inaccessible separate audio tracks can yield partial results.
 * Inspect `ok`, `error`, `warnings`, `incomplete_count` and per-item errors. No matches, missing access and failed extraction are different outcomes. A sampled search cannot establish a platform-wide trend. Dates must be checked against the requested period.

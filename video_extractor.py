@@ -18,6 +18,65 @@ def normalize(text):
     return " ".join(re.findall(r"\w+", text.casefold()))
 
 
+def review_frames(video_url, seconds):
+    """Return bounded JPEGs with actual presentation times. Never write stills to disk."""
+    import av
+    import cv2
+
+    pending = sorted(set(seconds), reverse=True)
+    items = []
+    try:
+        TEMP_ROOT.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="social-pulse-", dir=TEMP_ROOT) as folder:
+            path = Path(folder) / "video.mp4"
+            download(video_url, path, time.monotonic() + 45)
+            end = time.monotonic() + 45
+            with av.open(str(path)) as video:
+                if video.streams.audio or not video.streams.video:
+                    raise Problem("Expected a video-only stream.")
+                stream = video.streams.video[0]
+                if stream.width * stream.height > 4096 * 4096:
+                    raise Problem("Video resolution exceeds the decoding limit.")
+                stream.thread_count = 2
+                origin = None
+                for frame in video.decode(video=0):
+                    if time.monotonic() >= end:
+                        break
+                    if frame.time is None:
+                        continue
+                    if origin is None:
+                        origin = frame.time
+                    elapsed = frame.time - origin
+                    if elapsed > MAX_SECONDS:
+                        break
+                    if elapsed + 1e-6 < pending[-1]:
+                        continue
+                    requested = []
+                    while pending and pending[-1] <= elapsed + 1e-6:
+                        requested.append(pending.pop())
+                    image = frame.to_ndarray(format="bgr24")
+                    if max(image.shape[:2]) > 1280:
+                        scale = 1280 / max(image.shape[:2])
+                        image = cv2.resize(
+                            image, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA
+                        )
+                    ok, jpeg = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, 87])
+                    if not ok:
+                        raise Problem("Cannot encode review frame.")
+                    items.append(
+                        {
+                            "at_seconds": round(elapsed, 3),
+                            "requested": requested,
+                            "jpeg": jpeg.tobytes(),
+                        }
+                    )
+                    if not pending:
+                        break
+    except (OSError, ValueError, av.error.FFmpegError, cv2.error):
+        raise Problem("Cannot read this Reel for frame review.") from None
+    return {"items": items, "missing_seconds": sorted(pending)}
+
+
 def add_line(lines, seen, text, score, seconds):
     key = normalize(text)
     if len(key) < 2 or score < 0.60 or key in seen:

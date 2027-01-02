@@ -2,6 +2,7 @@
 
 import argparse
 import asyncio
+import json
 import sys
 from pathlib import Path
 
@@ -36,7 +37,7 @@ async def main(reel=None, public=False):
     async with stdio_client(server) as (reader, writer), ClientSession(reader, writer) as client:
         await client.initialize()
         names = {tool.name for tool in (await client.list_tools()).tools}
-        assert names == cases.keys(), names
+        assert names == cases.keys() | {"review_instagram_frames"}, names
         for name, (args, expected) in cases.items():
             response = await client.call_tool(name, args)
             data = response.structuredContent
@@ -45,7 +46,25 @@ async def main(reel=None, public=False):
             )
         bad = await client.call_tool("search_x_posts", {"query": "a", "limit": 11})
         assert bad.isError
-        print("PASS: stdio initialization, five tools, missing credentials, input validation")
+        frames = await client.call_tool(
+            "review_instagram_frames", {"url": "https://example.org/reel/abcde/", "seconds": [1]}
+        )
+        assert not frames.isError and not json.loads(frames.content[0].text)["ok"]
+        invalid = await client.call_tool(
+            "review_instagram_frames", {"url": "unused", "seconds": [-1]}
+        )
+        assert invalid.isError
+        wrong_host = await client.call_tool(
+            "discover_instagram_reels",
+            {
+                "intent_description": "water",
+                "search_queries": ["water", "lighting", "materials"],
+                "web_urls": ["https://example.org/reel/abcde/"],
+                "provider": "public",
+            },
+        )
+        assert "Instagram" in wrong_host.structuredContent["error"]
+        print("PASS: stdio initialization, six tools, missing credentials, input validation")
         if public:
             response = await client.call_tool(
                 "discover_instagram_reels",

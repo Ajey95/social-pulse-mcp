@@ -45,6 +45,8 @@ STOP = {
     "from",
     "it",
     "their",
+    "like",
+    "one",
 }
 
 
@@ -52,7 +54,11 @@ def rank(item, intent, queries):
     text = {field: normalize(item.get(field) or "") for field in FIELDS}
     quoted = re.findall(r"""["“‘']([^"”’'\n]{4,})["”’']""", intent)
     phrases = [normalize(q) for q in [*quoted, intent, *queries] if not q.startswith("@")]
-    terms = set(normalize(intent).split()) - STOP
+    # A requested result count ("find 3 Reels") is not evidence in a Reel.
+    subject = re.sub(
+        r"\b\d+\s+(?=(?:instagram\s+)?(?:reels?|videos?)\b)", "", intent, flags=re.IGNORECASE
+    )
+    terms = set(normalize(subject).split()) - STOP
     expansions = [set(p.split()) - STOP for p in phrases]
     all_words = set(" ".join(text.values()).split())
     hits = sorted(terms & all_words)

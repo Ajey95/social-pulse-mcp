@@ -64,6 +64,33 @@ def test_local_link(monkeypatch):
     assert item["searchable_text"] == "My hook\nspoken words\nburned in"
 
 
+def test_unreliable_audio_keeps_visual_evidence(monkeypatch):
+    monkeypatch.setattr(
+        instagram,
+        "local_metadata",
+        Mock(
+            return_value={
+                "videoUrl": VIDEO,
+                "description": "Video caption",
+            }
+        ),
+    )
+    monkeypatch.setattr(
+        instagram,
+        "extract",
+        Mock(
+            return_value={
+                "transcript_status": "unreliable",
+                "transcript_error": "Spoken language was uncertain.",
+                "on_screen_text": "Website title",
+            }
+        ),
+    )
+    item = instagram.inspect(REEL)["items"][0]
+    assert item["transcript_status"] == "unreliable" and item["spoken_transcript"] is None
+    assert item["searchable_text"] == "Video caption\nWebsite title"
+
+
 def test_fallback_on_provider_error(monkeypatch):
     monkeypatch.setattr(instagram, "token", lambda: "configured")
     monkeypatch.setattr(instagram, "actor", Mock(side_effect=Problem("rate limited")))

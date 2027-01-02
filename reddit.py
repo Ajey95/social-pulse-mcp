@@ -108,7 +108,7 @@ def comment(row, key):
     }
 
 
-def public(query, sub, direct, sort, limit):
+def public(query, sub, direct, sort, limit, *, include_media=True):
     items = []
     with httpx.Client(
         base_url=BASE,
@@ -153,7 +153,10 @@ def public(query, sub, direct, sort, limit):
             else:
                 item["comments"] = [comment(c, key) for c in comments]
             items.append(item)
-    return {"items": enrich_posts(items, "v.redd.it"), "source": "reddit.json"}
+    return {
+        "items": enrich_posts(items, "v.redd.it") if include_media else items,
+        "source": "reddit.json",
+    }
 
 
 def fallback(query, sub, direct, sort, limit, terms):
@@ -199,7 +202,7 @@ def fallback(query, sub, direct, sort, limit, terms):
     }
 
 
-def search(queries, subreddit, sort, limit, query=None):
+def search(queries, subreddit, sort, limit, query=None, provider="auto", include_media=True):
     terms = expanded(queries, query, allow_empty=True)
     query = terms[0] if len(terms) == 1 else " OR ".join("(" + t + ")" for t in terms)
 
@@ -210,9 +213,9 @@ def search(queries, subreddit, sort, limit, query=None):
         limit = 1
     args = query, sub, direct, sort, limit
     try:
-        return public(*args)
+        return public(*args, include_media=include_media)
     except Problem as exc:
-        if "could not find" in str(exc):
+        if provider == "public" or not include_media or "could not find" in str(exc):
             raise
         if token() and os.getenv("REDDIT_APIFY_FALLBACK", "true").lower() == "true":
             return fallback(*args, terms=terms)

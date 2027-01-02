@@ -14,6 +14,10 @@ from common import ROOT, Problem, checked, url_parts
 
 MAX_BYTES = 96 * 1024 * 1024
 MAX_SECONDS = 900
+MIN_LANGUAGE_PROBABILITY = 0.5
+MAX_NO_SPEECH_PROBABILITY = 0.6
+MIN_SEGMENT_LOG_PROBABILITY = -1.0
+MAX_COMPRESSION_RATIO = 2.4
 TEMP_ROOT = (
     Path(
         os.getenv("SOCIAL_PULSE_TEMP_DIR") or (tempfile.gettempdir() if os.name == "nt" else "/tmp")
@@ -180,12 +184,50 @@ def recognize(model_name, path):
         model = WhisperModel(model_name, local_files_only=True, **opts)
     except (OSError, ValueError):
         model = WhisperModel(model_name, **opts)
-    segments, info = model.transcribe(str(path), vad_filter=True, beam_size=3)
-    transcript = " ".join(segment.text.strip() for segment in segments).strip()
-    if not transcript:
-        return {"error": "No speech detected in the audio."}
+    language = os.getenv("WHISPER_LANGUAGE", "").strip().lower() or None
+    if language and language not in model.supported_languages:
+        return {"error": "WHISPER_LANGUAGE is unsupported by the configured Whisper model."}
+    segments, info = model.transcribe(
+        str(path),
+        language=language,
+        language_detection_segments=3,
+        vad_filter=True,
+        beam_size=3,
+        condition_on_previous_text=False,
+    )
+    candidates = [segment for segment in segments if segment.text.strip()]
+    if not candidates:
+        return {
+            "transcript_status": "no_speech",
+            "transcript_error": "No clear speech detected in the audio.",
+        }
+    diagnostics = {
+        "language_source": "configured" if language else "auto",
+        "language_probability": None if language else round(info.language_probability, 3),
+    }
+    if not language and not info.language_probability >= MIN_LANGUAGE_PROBABILITY:
+        return {
+            **diagnostics,
+            "transcript_status": "unreliable",
+            "transcript_error": "Spoken language was uncertain. Use the on-screen text or set WHISPER_LANGUAGE if the speech language is known.",
+        }
+    accepted = [
+        segment.text.strip()
+        for segment in candidates
+        if segment.no_speech_prob < MAX_NO_SPEECH_PROBABILITY
+        and segment.avg_logprob >= MIN_SEGMENT_LOG_PROBABILITY
+        and segment.compression_ratio <= MAX_COMPRESSION_RATIO
+    ]
+    if not accepted:
+        return {
+            **diagnostics,
+            "transcript_status": "unreliable",
+            "transcript_error": "Whisper produced text, but no segment passed the speech quality checks.",
+        }
     return {
-        "transcript": transcript,
+        **diagnostics,
+        "transcript": " ".join(accepted),
+        "transcript_status": "partial" if len(accepted) < len(candidates) else "available",
         "language": info.language,
         "transcript_source": f"faster-whisper/{model_name}",
     }
